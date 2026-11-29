@@ -1,0 +1,17 @@
+[package]
+name = "aoe4ac"
+description = "Command-line companion: check AoE4 opponents' public profiles for unusual patterns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "aoe4ac"
+path = "src/main.rs"
+
+[dependencies]
+aoe4ac-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
