@@ -43,12 +43,7 @@ A single ~2 MB `.exe`, a few MB of RAM, one small web request every 30 seconds.
 
 ## Roadmap
 
-- [x] Profile risk signals (public aoe4world API)
-- [x] `watch` mode: check opponents automatically when your game starts
-- [ ] Tray app with desktop notifications (Tauri)
-- [ ] One-click evidence summary for Relic support tickets
-- [ ] Post-match economy check (needs per-match data: talking to aoe4world)
-- [ ] Opt-in friend-lobby check for known cheat programs (private games only)
+See [ROADMAP.md](ROADMAP.md). Next up: double-click mode, `--json` output for bots, and batched watching for friend groups.
 
 ## Rules of the project
 
