@@ -4,8 +4,18 @@
 //! drop or null fields at any time, and we would rather show partial results
 //! than crash.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+
+/// `#[serde(default)]` covers a missing field only; this also covers `null`.
+/// One bad entry must not make a whole page of games unreadable.
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// `GET /api/v0/players/:profile_id`
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -69,17 +79,17 @@ pub struct GamesPage {
 /// One entry of [`GamesPage::games`].
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Game {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub game_id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub ongoing: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub just_finished: bool,
     pub map: Option<String>,
     pub kind: Option<String>,
     pub leaderboard: Option<String>,
     /// Array of teams; each team is an array of player entries.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub teams: Vec<Vec<GamePlayer>>,
 }
 
@@ -103,9 +113,9 @@ impl GamePlayer {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct PlayerRef {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub profile_id: u64,
     pub civilization: Option<String>,
     pub rating: Option<i64>,

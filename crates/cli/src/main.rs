@@ -26,8 +26,11 @@ const POLL_SECS: u64 = 30;
 const MAX_WATCHED: usize = 50;
 /// First poll looks this far back, to catch a game already running.
 const FIRST_LOOKBACK_SECS: u64 = 2 * 3600;
-/// Later polls overlap by this much, as aoe4world's API docs advise.
-const OVERLAP_SECS: u64 = 60;
+/// Later polls overlap by this much. aoe4world advises about a minute; the extra
+/// is slack for a PC clock that runs fast, since the server compares its own time.
+const OVERLAP_SECS: u64 = 5 * 60;
+/// Pause before each profile request, so a big group does not send a burst.
+const FETCH_GAP: Duration = Duration::from_millis(500);
 /// How long `watch` reuses a fetched profile.
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -106,8 +109,13 @@ fn watched_ids(args: &[String]) -> Result<Vec<u64>, String> {
     while let Some(arg) = args.next() {
         if arg == "--file" {
             let path = args.next().ok_or("--file needs a path")?;
-            let text =
-                fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            let text = fs::read_to_string(path).map_err(|e| match e.kind() {
+                // Windows PowerShell's `>` writes UTF-16, which lands here.
+                io::ErrorKind::InvalidData => {
+                    format!("could not read {path}: save the file as UTF-8 text")
+                }
+                _ => format!("could not read {path}: {e}"),
+            })?;
             ids.extend(parse_id_list(&text).map_err(|e| format!("{path}, {e}"))?);
         } else {
             ids.push(parse_id(arg)?);
@@ -306,15 +314,20 @@ fn report_game(
     let mode = game.mode_key();
     if !json {
         println!(
-            "\n=== Game {} on {} ({mode}) ===",
+            "\n=== Game {} on {} ({}) ===",
             game.game_id,
-            game.map.as_deref().unwrap_or("unknown map")
+            clean(game.map.as_deref().unwrap_or("unknown map")),
+            clean(mode)
         );
     }
     let mut players = Vec::new();
     for p in game.others(ids) {
         let id = p.profile_id;
-        match cache.get_or_fetch(id, Instant::now(), || fetch_profile(agent, id)) {
+        let fetch = || {
+            thread::sleep(FETCH_GAP);
+            fetch_profile(agent, id)
+        };
+        match cache.get_or_fetch(id, Instant::now(), fetch) {
             Ok(profile) => {
                 let a = assess(&profile, mode);
                 if json {
@@ -328,7 +341,7 @@ fn report_game(
                 profile_id: p.profile_id,
                 error,
             }),
-            Err(e) => eprintln!("  {}: could not load profile ({e})", p.name),
+            Err(e) => eprintln!("  {}: could not load profile ({e})", clean(&p.name)),
         }
     }
     if json {
@@ -343,6 +356,16 @@ fn report_game(
     Ok(())
 }
 
+/// Text from the API goes to a terminal: drop control and text-direction codes,
+/// which could fake or hide result lines.
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
+}
+
 fn print_assessment(a: &Assessment) {
     let marker = match a.level {
         Level::High => "[!!!]",
@@ -352,12 +375,12 @@ fn print_assessment(a: &Assessment) {
     };
     println!(
         "{marker} {} ({}) - {}",
-        a.player,
+        clean(&a.player),
         a.profile_id,
         a.level.label()
     );
     for s in &a.signals {
-        println!("      - {}", s.detail);
+        println!("      - {}", clean(&s.detail));
     }
 }
 
@@ -453,6 +476,22 @@ mod tests {
         assert!(cache
             .get_or_fetch(1, now, || Ok(Profile::default()))
             .is_ok());
+    }
+
+    #[test]
+    fn clean_removes_terminal_codes_and_keeps_ordinary_names() {
+        assert_eq!(clean("a\u{1b}[2J\r\nb\u{9b}\u{202e}c"), "a[2Jbc");
+        assert_eq!(clean("Žofia 王 [CLAN]"), "Žofia 王 [CLAN]");
+    }
+
+    #[test]
+    fn a_utf16_id_file_says_to_save_as_utf8() {
+        let path = env::temp_dir().join(format!("aoe4ac-utf16-{}.txt", std::process::id()));
+        fs::write(&path, [0xFF, 0xFE, b'1', 0]).unwrap();
+        let result = watched_ids(&strings(&["--file", path.to_str().unwrap()]));
+        fs::remove_file(&path).unwrap();
+        let err = result.unwrap_err();
+        assert!(err.contains("UTF-8"), "{err}");
     }
 
     #[test]

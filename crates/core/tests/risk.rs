@@ -78,6 +78,20 @@ fn batched_games_response_parses_and_excludes_every_watched_player() {
 }
 
 #[test]
+fn null_fields_in_one_game_do_not_break_the_page() {
+    let page: GamesPage = serde_json::from_str(
+        r#"{"next_page":null,"games":[
+            {"game_id":null,"ongoing":null,"just_finished":null,"teams":null},
+            {"game_id":2,"ongoing":true,"teams":[[{"player":{"name":null,"profile_id":null}}]]}
+        ]}"#,
+    )
+    .unwrap();
+    assert!(!page.games[0].ongoing);
+    assert!(page.games[1].ongoing);
+    assert!(page.games[1].others(&[]).is_empty());
+}
+
+#[test]
 fn response_without_a_games_list_is_an_error() {
     assert!(serde_json::from_str::<GamesPage>(r#"{"error":"nope"}"#).is_err());
 }
