@@ -2,18 +2,32 @@
 //!
 //!   aoe4ac                             ask for your profile id, then watch (double-click)
 //!   aoe4ac check <profile_id> [mode]   one-off check (mode defaults to rm_solo)
-//!   aoe4ac watch <your_profile_id>     wait for your next game, then check everyone in it
+//!   aoe4ac watch <id> [<id>...]        when a watched player's game starts, check the others
+//!   aoe4ac watch --file <path>         same, ids from a file (one per line, # comments)
 //!
 //! Add --json to check or watch for machine-readable output.
 //!
 //! Uses only the public aoe4world.com API. Never touches the game.
 
-use aoe4ac_core::{assess, Assessment, Game, Level, Profile, API_BASE, USER_AGENT};
+use aoe4ac_core::{assess, Assessment, Game, GamesPage, Level, Profile, API_BASE, USER_AGENT};
 use serde::Serialize;
-use std::{env, io, io::BufRead, process::ExitCode, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    env, fs, io,
+    io::BufRead,
+    process::ExitCode,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-/// aoe4world caches `games/last` server-side; 30s keeps us a polite client.
+/// One request per poll, however many players; 30s keeps us a polite client.
 const POLL_SECS: u64 = 30;
+/// Most ids `/games?profile_ids=` accepts.
+const MAX_WATCHED: usize = 50;
+/// First poll looks this far back, to catch a game already running.
+const FIRST_LOOKBACK_SECS: u64 = 2 * 3600;
+/// Later polls overlap by this much, as aoe4world's API docs advise.
+const OVERLAP_SECS: u64 = 60;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -23,10 +37,9 @@ fn main() -> ExitCode {
             Some(id) => check(id, args.get(2).map_or("rm_solo", String::as_str), json),
             None => usage(),
         },
-        Some("watch") => match args.get(1).and_then(|a| a.parse().ok()) {
-            Some(id) => watch(id, json),
-            None => usage(),
-        },
+        Some("watch") if args.len() > 1 => {
+            watched_ids(&args[1..]).and_then(|ids| watch(&ids, json))
+        }
         None if !json => return double_click(),
         _ => usage(),
     };
@@ -48,7 +61,7 @@ fn report(result: Result<(), String>) -> ExitCode {
 // shortcut: Ctrl+C or a panic still closes the window at once; catching Ctrl+C needs a crate.
 fn double_click() -> ExitCode {
     println!("Enter your aoe4world profile id (the number in aoe4world.com/players/<id>):");
-    let code = report(read_id(&mut io::stdin().lock()).and_then(|id| watch(id, false)));
+    let code = report(read_id(&mut io::stdin().lock()).and_then(|id| watch(&[id], false)));
     println!("Press Enter to close.");
     // Nothing left to do if stdin is gone, so the result is ignored.
     let _ = io::stdin().lock().read_line(&mut String::new());
@@ -60,9 +73,50 @@ fn read_id(input: &mut impl BufRead) -> Result<u64, String> {
     input
         .read_line(&mut line)
         .map_err(|e| format!("could not read input: {e}"))?;
-    match line.trim().parse() {
+    parse_id(line.trim())
+}
+
+fn parse_id(text: &str) -> Result<u64, String> {
+    match text.parse() {
         Ok(id) if id > 0 => Ok(id),
-        _ => Err(format!("'{}' is not a profile id", line.trim())),
+        _ => Err(format!("'{text}' is not a profile id")),
+    }
+}
+
+/// One id per line; blank lines and anything after `#` are ignored.
+fn parse_id_list(text: &str) -> Result<Vec<u64>, String> {
+    // Notepad and PowerShell may start a file with a byte-order mark.
+    let text = text.trim_start_matches('\u{feff}');
+    let mut ids = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let entry = line.split('#').next().unwrap_or_default().trim();
+        if !entry.is_empty() {
+            ids.push(parse_id(entry).map_err(|e| format!("line {}: {e}", number + 1))?);
+        }
+    }
+    Ok(ids)
+}
+
+/// Ids from `watch` arguments (numbers and `--file <path>`), without repeats.
+fn watched_ids(args: &[String]) -> Result<Vec<u64>, String> {
+    let mut ids = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--file" {
+            let path = args.next().ok_or("--file needs a path")?;
+            let text =
+                fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            ids.extend(parse_id_list(&text).map_err(|e| format!("{path}, {e}"))?);
+        } else {
+            ids.push(parse_id(arg)?);
+        }
+    }
+    let mut seen = HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    match ids.len() {
+        0 => Err("no profile ids to watch".into()),
+        n if n > MAX_WATCHED => Err(format!("{n} ids given; the limit is {MAX_WATCHED}")),
+        _ => Ok(ids),
     }
 }
 
@@ -103,7 +157,8 @@ fn usage() -> Result<(), String> {
          Usage:\n  \
          aoe4ac   (no arguments: asks for your profile id, then watches)\n  \
          aoe4ac check <profile_id> [mode]   (mode: rm_solo, rm_team, qm_1v1, ...)\n  \
-         aoe4ac watch <your_profile_id>\n  \
+         aoe4ac watch <id> [<id>...]\n  \
+         aoe4ac watch --file <path>   (one id per line, # comments; up to 50)\n  \
          Add --json to check or watch for machine-readable output.\n\n\
          Find your profile id in your aoe4world.com URL, e.g. aoe4world.com/players/8354416",
         env!("CARGO_PKG_VERSION")
@@ -143,64 +198,115 @@ fn check(id: u64, mode: &str, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn watch(me: u64, json: bool) -> Result<(), String> {
+fn games_path(ids: &[u64], updated_since: u64) -> String {
+    let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+    format!(
+        "/games?profile_ids={}&updated_since={updated_since}&order=updated_at",
+        ids.join(",")
+    )
+}
+
+/// Running games not reported before; remembers them in `seen`.
+fn new_games(games: Vec<Game>, seen: &mut HashSet<u64>) -> Vec<Game> {
+    games
+        .into_iter()
+        .filter(|g| g.ongoing && seen.insert(g.game_id))
+        .collect()
+}
+
+fn unix_now() -> u64 {
+    // A clock set before 1970 just means "look back as far as possible".
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A mistyped id would otherwise watch nothing without saying so.
+fn check_id_exists(agent: &ureq::Agent, id: u64) -> Result<(), String> {
+    match agent.get(&format!("{API_BASE}/players/{id}")).call() {
+        Err(ureq::Error::Status(404, _)) => Err(format!("no aoe4world player has the id {id}")),
+        // Anything else may be a passing network problem; the watch loop retries.
+        _ => Ok(()),
+    }
+}
+
+fn watch(ids: &[u64], json: bool) -> Result<(), String> {
     let agent = agent();
-    let mut last_seen: Option<u64> = None;
-    let banner =
-        format!("Watching for your next game (checking every {POLL_SECS}s). Ctrl+C to stop.");
+    let who = match ids {
+        [id] => {
+            check_id_exists(&agent, *id)?;
+            "your next game".to_string()
+        }
+        _ => format!("games of {} players", ids.len()),
+    };
+    let banner = format!("Watching for {who} (checking every {POLL_SECS}s). Ctrl+C to stop.");
     // In JSON mode stdout carries nothing but JSON.
     if json {
         eprintln!("{banner}");
     } else {
         println!("{banner}");
     }
+    let mut seen = HashSet::new();
+    let mut since = unix_now().saturating_sub(FIRST_LOOKBACK_SECS);
     loop {
-        match get_json::<Game>(&agent, &format!("/players/{me}/games/last")) {
-            Ok(game) if game.ongoing && last_seen != Some(game.game_id) => {
-                last_seen = Some(game.game_id);
-                let mode = game.mode_key().to_string();
-                if !json {
-                    println!(
-                        "\n=== Game {} on {} ({mode}) ===",
-                        game.game_id,
-                        game.map.as_deref().unwrap_or("unknown map")
-                    );
+        let started = unix_now();
+        match get_json::<GamesPage>(&agent, &games_path(ids, since)) {
+            Ok(page) => {
+                // shortcut: only the first page (50 games) is read; follow next_page if this shows up.
+                if page.next_page.is_some() {
+                    eprintln!("warning: too many recent games for one request; some were skipped");
                 }
-                let mut players = Vec::new();
-                for p in game.others(me) {
-                    match fetch_profile(&agent, p.profile_id) {
-                        Ok(profile) => {
-                            let a = assess(&profile, &mode);
-                            if json {
-                                players.push(PlayerReport::Assessed(a));
-                            } else {
-                                print_assessment(&a);
-                            }
-                        }
-                        Err(error) if json => players.push(PlayerReport::Failed {
-                            player: p.name.clone(),
-                            profile_id: p.profile_id,
-                            error,
-                        }),
-                        Err(e) => eprintln!("  {}: could not load profile ({e})", p.name),
-                    }
+                for game in new_games(page.games, &mut seen) {
+                    report_game(&agent, &game, ids, json)?;
                 }
-                if json {
-                    let line = to_json_line(&GameReport {
-                        game_id: game.game_id,
-                        map: game.map.as_deref(),
-                        mode: &mode,
-                        players,
-                    })?;
-                    println!("{line}");
-                }
+                // Only moves on after a success, so an outage leaves no gap.
+                since = started.saturating_sub(OVERLAP_SECS);
             }
-            Ok(_) => {}
             // Network hiccups shouldn't kill a long-running watcher.
             Err(e) => eprintln!("(will retry) {e}"),
         }
         thread::sleep(Duration::from_secs(POLL_SECS));
     }
+}
+
+fn report_game(agent: &ureq::Agent, game: &Game, ids: &[u64], json: bool) -> Result<(), String> {
+    let mode = game.mode_key();
+    if !json {
+        println!(
+            "\n=== Game {} on {} ({mode}) ===",
+            game.game_id,
+            game.map.as_deref().unwrap_or("unknown map")
+        );
+    }
+    let mut players = Vec::new();
+    for p in game.others(ids) {
+        match fetch_profile(agent, p.profile_id) {
+            Ok(profile) => {
+                let a = assess(&profile, mode);
+                if json {
+                    players.push(PlayerReport::Assessed(a));
+                } else {
+                    print_assessment(&a);
+                }
+            }
+            Err(error) if json => players.push(PlayerReport::Failed {
+                player: p.name.clone(),
+                profile_id: p.profile_id,
+                error,
+            }),
+            Err(e) => eprintln!("  {}: could not load profile ({e})", p.name),
+        }
+    }
+    if json {
+        let line = to_json_line(&GameReport {
+            game_id: game.game_id,
+            map: game.map.as_deref(),
+            mode,
+            players,
+        })?;
+        println!("{line}");
+    }
+    Ok(())
 }
 
 fn print_assessment(a: &Assessment) {
@@ -224,6 +330,65 @@ fn print_assessment(a: &Assessment) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn id_list_skips_comments_blanks_and_bom_and_names_the_bad_line() {
+        let text = "\u{feff}# friends\r\n111\r\n\r\n  222  # me\r\n";
+        assert_eq!(parse_id_list(text), Ok(vec![111, 222]));
+        let err = parse_id_list("111\nabc\n").unwrap_err();
+        assert!(err.starts_with("line 2:"), "{err}");
+    }
+
+    #[test]
+    fn watched_ids_merges_file_and_arguments_without_repeats() {
+        let path = env::temp_dir().join(format!("aoe4ac-test-{}.txt", std::process::id()));
+        fs::write(&path, "2\n3 # again below\n").unwrap();
+        let ids = watched_ids(&strings(&["1", "--file", path.to_str().unwrap(), "3"]));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(ids, Ok(vec![1, 2, 3]));
+    }
+
+    #[test]
+    fn watched_ids_rejects_bad_input() {
+        for bad in [
+            &["abc"][..],
+            &["0"],
+            &["--file"],
+            &["--file", "no/such/file"],
+        ] {
+            assert!(watched_ids(&strings(bad)).is_err(), "accepted {bad:?}");
+        }
+        let many: Vec<String> = (1..=51).map(|n| n.to_string()).collect();
+        assert!(watched_ids(&many[..50]).is_ok());
+        assert!(watched_ids(&many).is_err());
+    }
+
+    #[test]
+    fn games_path_lists_every_id_in_one_request() {
+        assert_eq!(
+            games_path(&[1, 2, 3], 1000),
+            "/games?profile_ids=1,2,3&updated_since=1000&order=updated_at"
+        );
+    }
+
+    #[test]
+    fn a_running_game_is_reported_once_and_finished_games_never() {
+        let game = |game_id, ongoing| Game {
+            game_id,
+            ongoing,
+            ..Game::default()
+        };
+        let mut seen = HashSet::new();
+        let ids = |games: Vec<Game>| games.iter().map(|g| g.game_id).collect::<Vec<_>>();
+        let first = new_games(vec![game(1, true), game(2, false)], &mut seen);
+        assert_eq!(ids(first), [1]);
+        let second = new_games(vec![game(1, true), game(3, true)], &mut seen);
+        assert_eq!(ids(second), [3]);
+    }
 
     #[test]
     fn json_flag_is_found_anywhere_and_removed() {

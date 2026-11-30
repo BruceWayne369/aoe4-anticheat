@@ -1,0 +1,50 @@
+{
+  "page": 1,
+  "per_page": 50,
+  "count": 2,
+  "offset": 0,
+  "next_page": null,
+  "filters": { "leaderboard": null, "since": null, "profile_ids": [222, 333], "order": "updated_at", "state": null },
+  "games": [
+    {
+      "game_id": 9001,
+      "started_at": "2026-01-01T10:00:00.000Z",
+      "updated_at": "2026-01-01T10:00:05.000Z",
+      "duration": null,
+      "map": "Dry Arabia",
+      "state": "new",
+      "kind": "rm_1v1",
+      "leaderboard": "rm_solo",
+      "mmr_leaderboard": "rm_1v1",
+      "ongoing": true,
+      "just_finished": false,
+      "teams": [
+        [{ "player": { "profile_id": 222, "name": "Me", "result": null, "civilization": "english", "rating": 1300, "rating_diff": null } }],
+        [{ "player": { "profile_id": 111, "name": "FreshSmurf", "result": null, "civilization": "mongols", "rating": 1650, "rating_diff": null } }]
+      ]
+    },
+    {
+      "game_id": 9000,
+      "started_at": "2026-01-01T09:00:00.000Z",
+      "updated_at": "2026-01-01T09:40:00.000Z",
+      "duration": 2100,
+      "map": "Waterholes",
+      "state": "processed",
+      "kind": "rm_2v2",
+      "leaderboard": "rm_team",
+      "mmr_leaderboard": "rm_2v2",
+      "ongoing": false,
+      "just_finished": false,
+      "teams": [
+        [
+          { "player": { "profile_id": 333, "name": "Friend", "result": "win", "civilization": "french", "rating": 1200, "rating_diff": 14 } },
+          { "player": { "profile_id": 444, "name": "Ally", "result": "win", "civilization": "rus", "rating": 1100, "rating_diff": 15 } }
+        ],
+        [
+          { "player": { "profile_id": 555, "name": "RivalOne", "result": "loss", "civilization": "chinese", "rating": 1180, "rating_diff": -14 } },
+          { "player": { "profile_id": 666, "name": "RivalTwo", "result": "loss", "civilization": "abbasid_dynasty", "rating": 1150, "rating_diff": -15 } }
+        ]
+      ]
+    }
+  ]
+}

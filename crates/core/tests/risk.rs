@@ -1,4 +1,4 @@
-use aoe4ac_core::{assess, Game, Level, Profile};
+use aoe4ac_core::{assess, Game, GamesPage, Level, Profile};
 
 fn load<T: serde::de::DeserializeOwned>(name: &str) -> T {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -56,7 +56,28 @@ fn game_parses_both_player_shapes_and_excludes_me() {
     let g: Game = load("game_ongoing.json");
     assert!(g.ongoing);
     assert_eq!(g.mode_key(), "rm_solo");
-    let others = g.others(222);
+    let others = g.others(&[222]);
     assert_eq!(others.len(), 1);
     assert_eq!(others[0].profile_id, 111);
+}
+
+#[test]
+fn batched_games_response_parses_and_excludes_every_watched_player() {
+    let page: GamesPage = load("games_batch.json");
+    assert_eq!(page.next_page, None);
+    assert_eq!(page.games.len(), 2);
+    assert!(page.games[0].ongoing);
+    assert_eq!(page.games[0].mode_key(), "rm_solo");
+    assert!(!page.games[1].ongoing);
+    let ids: Vec<_> = page.games[1]
+        .others(&[222, 333])
+        .iter()
+        .map(|p| p.profile_id)
+        .collect();
+    assert_eq!(ids, [444, 555, 666]);
+}
+
+#[test]
+fn response_without_a_games_list_is_an_error() {
+    assert!(serde_json::from_str::<GamesPage>(r#"{"error":"nope"}"#).is_err());
 }

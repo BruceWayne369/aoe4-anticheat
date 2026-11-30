@@ -57,7 +57,16 @@ pub struct PreviousSeason {
     pub games_count: u64,
 }
 
-/// `GET /api/v0/players/:profile_id/games/last`
+/// `GET /api/v0/games?profile_ids=...&updated_since=...`
+#[derive(Debug, Clone, Deserialize)]
+pub struct GamesPage {
+    // Not defaulted: a response without it must be an error, not "no games".
+    pub games: Vec<Game>,
+    /// Set when more results exist than fit on this page.
+    pub next_page: Option<u64>,
+}
+
+/// One entry of [`GamesPage::games`].
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Game {
     #[serde(default)]
@@ -103,13 +112,13 @@ pub struct PlayerRef {
 }
 
 impl Game {
-    /// Everyone in this game except `me`.
-    pub fn others(&self, me: u64) -> Vec<&PlayerRef> {
+    /// Everyone in this game except the `watched` players.
+    pub fn others(&self, watched: &[u64]) -> Vec<&PlayerRef> {
         self.teams
             .iter()
             .flatten()
             .map(GamePlayer::get)
-            .filter(|p| p.profile_id != me && p.profile_id != 0)
+            .filter(|p| !watched.contains(&p.profile_id) && p.profile_id != 0)
             .collect()
     }
 
