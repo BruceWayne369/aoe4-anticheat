@@ -162,7 +162,7 @@ fn usage() -> Result<(), String> {
          aoe4ac watch <id> [<id>...]\n  \
          aoe4ac watch --file <path>   (one id per line, # comments; up to 50)\n  \
          Add --json to check or watch for machine-readable output.\n\n\
-         Find your profile id in your aoe4world.com URL, e.g. aoe4world.com/players/8354416",
+         Your profile id is the number in your URL: aoe4world.com/players/<profile_id>",
         env!("CARGO_PKG_VERSION")
     );
     Err("missing or invalid arguments".into())

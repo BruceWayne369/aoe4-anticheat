@@ -8,15 +8,15 @@ Plans change as we learn from real data. Each phase ships as reviewed pull reque
 - `aoe4ac check <profile_id>` and `aoe4ac watch <your_profile_id>`
 - CI on Windows and Linux, CodeQL scanning, Dependabot, protected `main`
 
-## 🔨 Phase 2: Easy to use, light on the API (next)
+## ✅ Phase 2: Easy to use, light on the API (done)
 
-- **Double-click mode:** running the `.exe` with no arguments asks for your profile ID, starts watching, and keeps the window open
-- **`--json` output** so bots and other tools can use the results in any language
-- **Batched watching:** watch many players with one request using `/games?profile_ids=...&updated_since=...` instead of one request per player
-- **Caching:** don't re-fetch a profile we checked minutes ago
-- **Simple config file** for a list of profile IDs to watch (for friend groups)
+- ✅ **Double-click mode:** running the `.exe` with no arguments asks for your profile ID, starts watching, and keeps the window open if it stops with an error
+- ✅ **`--json` output** so bots and other tools can use the results in any language
+- ✅ **Batched watching:** watch many players with one request using `/games?profile_ids=...&updated_since=...` instead of one request per player
+- ✅ **Caching:** don't re-fetch a profile we checked minutes ago
+- ✅ **Simple config file** for a list of profile IDs to watch (`watch --file`, for friend groups)
 
-## Phase 3: Discord integration
+## Phase 3: Discord integration (next)
 
 - Connect to an existing community AoE4 Discord bot via `--json`
 - Risk cards go **privately** (DM, or an opt-in private channel), never to public channels
