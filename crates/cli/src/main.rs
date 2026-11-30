@@ -12,12 +12,12 @@
 use aoe4ac_core::{assess, Assessment, Game, GamesPage, Level, Profile, API_BASE, USER_AGENT};
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs, io,
     io::BufRead,
     process::ExitCode,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// One request per poll, however many players; 30s keeps us a polite client.
@@ -28,6 +28,8 @@ const MAX_WATCHED: usize = 50;
 const FIRST_LOOKBACK_SECS: u64 = 2 * 3600;
 /// Later polls overlap by this much, as aoe4world's API docs advise.
 const OVERLAP_SECS: u64 = 60;
+/// How long `watch` reuses a fetched profile.
+const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
@@ -187,6 +189,30 @@ fn fetch_profile(agent: &ureq::Agent, id: u64) -> Result<Profile, String> {
     get_json(agent, &format!("/players/{id}"))
 }
 
+/// Profiles fetched recently, kept in memory only.
+#[derive(Default)]
+struct ProfileCache(HashMap<u64, (Instant, Profile)>);
+
+impl ProfileCache {
+    /// Returns the cached profile, or calls `fetch`. Failures are not cached.
+    fn get_or_fetch(
+        &mut self,
+        id: u64,
+        now: Instant,
+        fetch: impl FnOnce() -> Result<Profile, String>,
+    ) -> Result<Profile, String> {
+        // Dropping old entries here also stops a long-running watch from growing.
+        self.0
+            .retain(|_, (fetched, _)| now.duration_since(*fetched) < CACHE_TTL);
+        if let Some((_, profile)) = self.0.get(&id) {
+            return Ok(profile.clone());
+        }
+        let profile = fetch()?;
+        self.0.insert(id, (now, profile.clone()));
+        Ok(profile)
+    }
+}
+
 fn check(id: u64, mode: &str, json: bool) -> Result<(), String> {
     let agent = agent();
     let assessment = assess(&fetch_profile(&agent, id)?, mode);
@@ -247,6 +273,7 @@ fn watch(ids: &[u64], json: bool) -> Result<(), String> {
         println!("{banner}");
     }
     let mut seen = HashSet::new();
+    let mut cache = ProfileCache::default();
     let mut since = unix_now().saturating_sub(FIRST_LOOKBACK_SECS);
     loop {
         let started = unix_now();
@@ -257,7 +284,7 @@ fn watch(ids: &[u64], json: bool) -> Result<(), String> {
                     eprintln!("warning: too many recent games for one request; some were skipped");
                 }
                 for game in new_games(page.games, &mut seen) {
-                    report_game(&agent, &game, ids, json)?;
+                    report_game(&agent, &mut cache, &game, ids, json)?;
                 }
                 // Only moves on after a success, so an outage leaves no gap.
                 since = started.saturating_sub(OVERLAP_SECS);
@@ -269,7 +296,13 @@ fn watch(ids: &[u64], json: bool) -> Result<(), String> {
     }
 }
 
-fn report_game(agent: &ureq::Agent, game: &Game, ids: &[u64], json: bool) -> Result<(), String> {
+fn report_game(
+    agent: &ureq::Agent,
+    cache: &mut ProfileCache,
+    game: &Game,
+    ids: &[u64],
+    json: bool,
+) -> Result<(), String> {
     let mode = game.mode_key();
     if !json {
         println!(
@@ -280,7 +313,8 @@ fn report_game(agent: &ureq::Agent, game: &Game, ids: &[u64], json: bool) -> Res
     }
     let mut players = Vec::new();
     for p in game.others(ids) {
-        match fetch_profile(agent, p.profile_id) {
+        let id = p.profile_id;
+        match cache.get_or_fetch(id, Instant::now(), || fetch_profile(agent, id)) {
             Ok(profile) => {
                 let a = assess(&profile, mode);
                 if json {
@@ -388,6 +422,37 @@ mod tests {
         assert_eq!(ids(first), [1]);
         let second = new_games(vec![game(1, true), game(3, true)], &mut seen);
         assert_eq!(ids(second), [3]);
+    }
+
+    #[test]
+    fn cache_reuses_a_profile_for_ten_minutes() {
+        let mut cache = ProfileCache::default();
+        let start = Instant::now();
+        let mut fetches = 0;
+        let mut get = |after_secs| {
+            cache
+                .get_or_fetch(1, start + Duration::from_secs(after_secs), || {
+                    fetches += 1;
+                    Ok(Profile::default())
+                })
+                .unwrap();
+            fetches
+        };
+        assert_eq!(get(0), 1);
+        assert_eq!(get(599), 1);
+        assert_eq!(get(600), 2);
+    }
+
+    #[test]
+    fn cache_does_not_remember_failures() {
+        let mut cache = ProfileCache::default();
+        let now = Instant::now();
+        assert!(cache
+            .get_or_fetch(1, now, || Err("timeout".into()))
+            .is_err());
+        assert!(cache
+            .get_or_fetch(1, now, || Ok(Profile::default()))
+            .is_ok());
     }
 
     #[test]
