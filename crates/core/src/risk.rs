@@ -6,6 +6,7 @@
 //! Every signal must carry a plain-language explanation of WHY it fired.
 
 use crate::models::{ModeStats, Profile};
+use serde::Serialize;
 
 /// Thresholds live in one place so contributors can tune them in a reviewed PR.
 pub mod thresholds {
@@ -30,21 +31,23 @@ pub mod thresholds {
     pub const DROP_MIN_GAMES: u64 = 10;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Severity {
     Weak = 1,
     Moderate = 2,
     Strong = 3,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Signal {
     pub id: &'static str,
     pub severity: Severity,
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Level {
     Normal,
     Low,
@@ -65,7 +68,7 @@ impl Level {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Assessment {
     pub player: String,
     pub profile_id: u64,

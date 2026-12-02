@@ -4,8 +4,18 @@
 //! drop or null fields at any time, and we would rather show partial results
 //! than crash.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
+
+/// `#[serde(default)]` covers a missing field only; this also covers `null`.
+/// One bad entry must not make a whole page of games unreadable.
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// `GET /api/v0/players/:profile_id`
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -57,20 +67,29 @@ pub struct PreviousSeason {
     pub games_count: u64,
 }
 
-/// `GET /api/v0/players/:profile_id/games/last`
+/// `GET /api/v0/games?profile_ids=...&updated_since=...`
+#[derive(Debug, Clone, Deserialize)]
+pub struct GamesPage {
+    // Not defaulted: a response without it must be an error, not "no games".
+    pub games: Vec<Game>,
+    /// Set when more results exist than fit on this page.
+    pub next_page: Option<u64>,
+}
+
+/// One entry of [`GamesPage::games`].
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Game {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub game_id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub ongoing: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub just_finished: bool,
     pub map: Option<String>,
     pub kind: Option<String>,
     pub leaderboard: Option<String>,
     /// Array of teams; each team is an array of player entries.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub teams: Vec<Vec<GamePlayer>>,
 }
 
@@ -94,22 +113,22 @@ impl GamePlayer {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct PlayerRef {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub profile_id: u64,
     pub civilization: Option<String>,
     pub rating: Option<i64>,
 }
 
 impl Game {
-    /// Everyone in this game except `me`.
-    pub fn others(&self, me: u64) -> Vec<&PlayerRef> {
+    /// Everyone in this game except the `watched` players.
+    pub fn others(&self, watched: &[u64]) -> Vec<&PlayerRef> {
         self.teams
             .iter()
             .flatten()
             .map(GamePlayer::get)
-            .filter(|p| p.profile_id != me && p.profile_id != 0)
+            .filter(|p| !watched.contains(&p.profile_id) && p.profile_id != 0)
             .collect()
     }
 

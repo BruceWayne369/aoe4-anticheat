@@ -7,7 +7,7 @@
 pub mod models;
 pub mod risk;
 
-pub use models::{Game, Profile};
+pub use models::{Game, GamesPage, Profile};
 pub use risk::{assess, Assessment, Level, Severity, Signal};
 
 /// Base URL of the public aoe4world API.
